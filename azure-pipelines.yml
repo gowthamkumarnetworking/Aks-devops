@@ -1,0 +1,65 @@
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  acrName: 'myacrdev2025.azurecr.io'
+  imageName: 'hello-world'
+  imageTag: '$(Build.BuildId)'
+  k8sNamespace: 'default'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+
+- stage: Build
+  displayName: 'Build & Push Docker Image'
+  jobs:
+    - job: BuildPush
+      steps:
+        - task: Docker@2
+          displayName: 'Build & Push to ACR'
+          inputs:
+            command: buildAndPush
+            containerRegistry: 'acr-service-connection'
+            repository: $(imageName)
+            dockerfile: 'Dockerfile'
+            tags: |
+              $(imageTag)
+              latest
+
+        - task: PublishPipelineArtifact@1
+          displayName: 'Publish K8s Manifests'
+          inputs:
+            targetPath: 'k8s'
+            artifact: 'k8s-manifests'
+
+- stage: Deploy
+  displayName: 'Deploy to AKS'
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+    - deployment: DeployToAKS
+      displayName: 'Deploy to AKS'
+      environment: 'production'
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              - download: current
+                artifact: k8s-manifests
+
+              - task: KubernetesManifest@1
+                displayName: 'Deploy to AKS'
+                inputs:
+                  action: deploy
+                  connectionType: 'kubernetesServiceConnection'
+                  kubernetesServiceConnection: 'aks-service-connection'
+                  namespace: $(k8sNamespace)
+                  manifests: |
+                    $(Pipeline.Workspace)/k8s-manifests/deployment.yaml
+                    $(Pipeline.Workspace)/k8s-manifests/service.yaml
+                  containers: |
+                    $(acrName)/$(imageName):$(imageTag)
